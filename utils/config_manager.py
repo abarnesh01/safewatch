@@ -70,12 +70,14 @@ class ConfigManager:
         secret_key = self._config.get("security", {}).get("secret_key")
         
         if env == "production":
-            if not secret_key or secret_key == "your_secure_random_secret_key_here":
-                logger.warning("INSECURE: Using default/missing SAFEWATCH_SECRET_KEY in production!")
-            
+            admin_user = self._config.get("security", {}).get("default_admin_user")
             admin_pass = self._config.get("security", {}).get("default_admin_pass")
-            if not admin_pass or admin_pass == "safewatch_admin_2026":
-                 logger.warning("INSECURE: Default admin password is used in production. Please change it via .env")
+            if not secret_key or len(secret_key) < 32:
+                raise ValueError("Production requires SAFEWATCH_SECRET_KEY with at least 32 characters")
+            if not admin_user or not admin_pass or len(admin_pass) < 12:
+                raise ValueError(
+                    "Production requires explicit DEFAULT_ADMIN_USER and a DEFAULT_ADMIN_PASS of at least 12 characters"
+                )
 
     def get(self, key: str, default=None):
         return self._config.get(key, default)

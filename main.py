@@ -36,6 +36,7 @@ from analytics.heatmap_generator import HeatmapGenerator
 from analytics.risk_analyzer import RiskAnalyzer
 from threats.fusion_engine import FusionEngine
 from utils.observability import ObservabilityEngine
+from privacy.face_blur import PrivacyManager
 
 
 class SafeWatchApp:
@@ -77,6 +78,9 @@ class SafeWatchApp:
         self._heatmap_gen = HeatmapGenerator(self._db)
         self._risk_analyzer = RiskAnalyzer(self._db)
         self._fusion_engine = FusionEngine()
+        privacy_config = self._config.get("privacy", {})
+        self._privacy_manager = PrivacyManager(privacy_config.get("mode", "PUBLIC"))
+        self._face_frame_counts: dict[str, int] = {}
         
         # 5. Initialize Alerting
         self._telegram_bot = None
@@ -232,12 +236,15 @@ class SafeWatchApp:
                     # Phase 2.5: Intelligence Pipeline
                     self._heatmap_gen.record_coordinates(cam_id, persons)
                     
-                    # Run face detection every 15 frames (1 sec) to save CPU
-                    if self._frame_count % 15 == 0:
+                    # Schedule face recognition per camera; global FPS counters reset
+                    # periodically and must not control sampling cadence.
+                    camera_frame = self._face_frame_counts.get(cam_id, 0) + 1
+                    self._face_frame_counts[cam_id] = camera_frame
+                    if camera_frame % 15 == 0:
                         for p in persons:
                             p.identity = {"person_name": "Unknown", "category": "UNKNOWN", "confidence": 0.0, "status": "UNKNOWN"}
-                            if hasattr(p, 'box') and p.box is not None:
-                                x1, y1, x2, y2 = map(int, p.box)
+                            if p.bbox is not None:
+                                x1, y1, x2, y2 = map(int, p.bbox)
                                 if x2 > x1 and y2 > y1:
                                     # Constrain ROI to frame boundaries
                                     h, w = frame.shape[:2]
@@ -271,18 +278,11 @@ class SafeWatchApp:
                     
                     # 4. Alert Handling
                     if events:
-                        self._alert_manager.process_threat_report(report, frame)
-                        # Log to DB
-                        for e in events:
-                            from database.incident_logger import IncidentEvent
-                            incident = IncidentEvent(
-                                camera_id=cam_id,
-                                threat_type=e.threat_type,
-                                severity=e.severity,
-                                confidence=e.confidence,
-                                description=e.description
-                            )
-                            self._incident_logger.log_incident(incident)
+                        # Sanitize the exported snapshot/alert frame. Internal AI
+                        # processing continues on the original frame.
+                        alert_frame = report.annotated_frame if report.annotated_frame is not None else frame
+                        alert_frame = self._privacy_manager.apply_privacy(alert_frame.copy(), persons)
+                        self._alert_manager.process_threat_report(report, alert_frame)
 
                 await asyncio.sleep(0.01) # Load balancing
                 

@@ -7,17 +7,25 @@ class PrivacyManager:
     
     def __init__(self, mode: str = "INTERNAL"):
         # Modes: PUBLIC, INTERNAL, SECURITY_ONLY
+        mode = str(mode).upper()
+        if mode not in {"PUBLIC", "INTERNAL", "SECURITY_ONLY"}:
+            raise ValueError(f"Unsupported privacy mode: {mode}")
         self.mode = mode
         logger.info(f"PrivacyManager initialized in {self.mode} mode.")
 
     def apply_privacy(self, frame: np.ndarray, persons: list) -> np.ndarray:
-        """Applies dynamic gaussian blur to bounding boxes based on identity and policy."""
+        """Blur detected person regions according to the selected privacy mode.
+
+        The detector exposes person boxes, not face boxes; this intentionally
+        redacts the full person region rather than claiming face-only coverage.
+        """
         if self.mode == "SECURITY_ONLY":
             return frame # No redaction for core SOC operators
             
         for p in persons:
-            if hasattr(p, 'box') and p.box is not None:
-                x1, y1, x2, y2 = map(int, p.box)
+            bbox = getattr(p, 'bbox', None)
+            if bbox is not None:
+                x1, y1, x2, y2 = map(int, bbox)
                 identity = getattr(p, 'identity', {})
                 category = identity.get("category", "UNKNOWN")
                 

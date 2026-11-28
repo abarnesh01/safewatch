@@ -8,10 +8,12 @@ from loguru import logger
 class AuthManager:
     """Handles authentication, session timeouts, and role-based access control."""
 
-    def __init__(self, db_manager: DatabaseManager, secret_key: str, timeout_minutes: int = 60):
+    def __init__(self, db_manager: DatabaseManager, secret_key: str, timeout_minutes: int = 60, bootstrap_username: str = None, bootstrap_password: str = None):
         self.db = db_manager
         self.secret_key = secret_key
         self.timeout_minutes = timeout_minutes
+        self.bootstrap_username = bootstrap_username
+        self.bootstrap_password = bootstrap_password
         self._ensure_admin_exists()
 
     def _ensure_admin_exists(self):
@@ -22,8 +24,11 @@ class AuthManager:
         cursor = self.db.execute("SELECT count(*) FROM users")
         count = cursor.fetchone()[0] if cursor else 0
         if count == 0:
-            admin_user = "admin"
-            admin_pass = "admin123"
+            admin_user = self.bootstrap_username
+            admin_pass = self.bootstrap_password
+            if not admin_user or not admin_pass:
+                logger.warning("No admin user exists and no explicit bootstrap credentials were configured")
+                return
             hashed_pw = self.hash_password(admin_pass)
             self.db.execute(
                 "INSERT INTO users (username, password_hash, role) VALUES (?, ?, ?)",

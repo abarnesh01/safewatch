@@ -14,8 +14,9 @@ class HeatmapGenerator:
             return
             
         for p in persons:
-            if hasattr(p, 'box') and p.box is not None:
-                x1, y1, x2, y2 = p.box
+            bbox = getattr(p, "bbox", None)
+            if bbox is not None:
+                x1, y1, x2, y2 = bbox
                 cx = int((x1 + x2) / 2)
                 cy = int((y1 + y2) / 2)
                 

@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 router = APIRouter()
@@ -13,10 +13,9 @@ async def get_health():
     return {"status": "ok", "version": "1.0.0"}
 
 @router.get("/metrics")
-async def get_metrics():
+async def get_metrics(request: Request):
     """Returns Prometheus-compatible plain-text metrics."""
     from monitoring.metrics import MetricsExporter
-    from main import app
     from fastapi.responses import PlainTextResponse
     
     exporter = MetricsExporter()
@@ -28,12 +27,15 @@ async def get_metrics():
     
     try:
         # Mocking or extracting real values
-        if hasattr(app, '_db_manager'):
-            cursor = app._db_manager.execute("SELECT COUNT(id) FROM incidents")
+        app_state = request.app.state
+        db_manager = getattr(app_state, "db_manager", None)
+        stream_manager = getattr(app_state, "stream_manager", None)
+        if db_manager is not None:
+            cursor = db_manager.execute("SELECT COUNT(id) FROM incidents")
             if cursor:
                 total_incidents = cursor.fetchone()[0]
-        if hasattr(app, '_stream_manager'):
-            total_cameras = len(app._stream_manager.streams)
+        if stream_manager is not None:
+            total_cameras = len(stream_manager.get_all_camera_ids())
     except Exception:
         pass
         

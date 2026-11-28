@@ -78,15 +78,17 @@ class PoseEstimator:
     """
 
     def __init__(self, config: dict, device: str = "cpu"):
-        self._config = config.get("detection", {})
+        self._config = config.get("pose", {})
         self._device = device
-        self._min_confidence = self._config.get("pose_min_confidence", 0.5)
-        self._model_path = self._config.get("pose_model_path", _DEFAULT_MODEL_PATH)
+        self._min_detection_confidence = float(self._config.get("min_detection_confidence", 0.5))
+        self._min_presence_confidence = float(self._config.get("min_presence_confidence", self._min_detection_confidence))
+        self._min_tracking_confidence = float(self._config.get("min_tracking_confidence", 0.5))
+        self._model_path = self._config.get("model_path", _DEFAULT_MODEL_PATH)
         self._lock = threading.Lock()
         self._pose = None
         
         # Temporal smoothing state
-        self._history_len = self._config.get("pose_smoothing_frames", 5)
+        self._history_len = max(1, int(self._config.get("smoothing_frames", 5)))
         self._landmark_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=self._history_len))
 
         if MP_AVAILABLE:
@@ -98,9 +100,9 @@ class PoseEstimator:
                     base_options=base_options,
                     running_mode=mp.tasks.vision.RunningMode.IMAGE,
                     num_poses=1,
-                    min_pose_detection_confidence=self._min_confidence,
-                    min_pose_presence_confidence=self._min_confidence,
-                    min_tracking_confidence=self._min_confidence,
+                    min_pose_detection_confidence=self._min_detection_confidence,
+                    min_pose_presence_confidence=self._min_presence_confidence,
+                    min_tracking_confidence=self._min_tracking_confidence,
                 )
                 self._pose = mp.tasks.vision.PoseLandmarker.create_from_options(options)
                 logger.info(f"PoseEstimator initialized (smoothing={self._history_len} frames)")

@@ -68,7 +68,7 @@ class AlertManager:
 
         logger.info("AlertManager initialized with Priority Queue engine")
 
-    def process_threat_report(self, threat_report: ThreatReport, frame=None):
+    def process_threat_report(self, threat_report: ThreatReport, frame=None, video_buffer=None):
         """Process threat with priority escalation and cooldown bypass."""
         if not threat_report.threats_detected:
             return
@@ -158,8 +158,7 @@ class AlertManager:
                 threading.Thread(target=self._logger.export_forensic_bundle, args=(incident_id,), daemon=True).start()
                 
                 # Export video evidence
-                if "video_buffer" in frame_packet:
-                    video_buffer = frame_packet["video_buffer"]
+                if video_buffer is not None:
                     def export_video():
                         # Wait for post-event frames to accumulate
                         time.sleep(8)
@@ -197,10 +196,15 @@ class AlertManager:
                 logger.error(f"Alert queue overflow! Dropping {threat.threat_type}")
 
             # 5. Broadcast to WebSocket and Webhooks
-            from api.websocket_manager import ws_manager
-            asyncio.run_coroutine_threadsafe(ws_manager.broadcast("INCIDENT_DETECTED", threat_dict), asyncio.get_event_loop())
-            if hasattr(self, '_webhook_manager'):
-                asyncio.run_coroutine_threadsafe(self._webhook_manager.dispatch(threat_dict), asyncio.get_event_loop())
+            try:
+                import asyncio
+                from api.websocket_manager import ws_manager
+                loop = asyncio.get_running_loop()
+                loop.create_task(ws_manager.broadcast("INCIDENT_DETECTED", threat_dict))
+                if hasattr(self, "_webhook_manager"):
+                    loop.create_task(self._webhook_manager.dispatch(threat_dict))
+            except RuntimeError:
+                logger.debug("No running asyncio loop; WebSocket/webhook broadcast skipped")
 
             self._record_event(threat, camera_id, incident_id)
             self._alert_counter += 1

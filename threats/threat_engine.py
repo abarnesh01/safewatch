@@ -317,9 +317,17 @@ class ThreatEngine:
                 # Find the person object
                 person = next((p for p in persons if p.id == pid), None)
                 if person:
-                    res = self._classifier.classify(person, poses)
+                    pose = next((item for item in poses if item.person_id == pid), None)
+                    if pose is None:
+                        continue
+                    # ActionClassifier expects a pose sequence, not Person/pose objects.
+                    try:
+                        res = self._classifier.classify([pose], person_id=pid)
+                    except Exception as exc:
+                        logger.warning(f"Action verification unavailable for person {pid}: {exc}")
+                        continue
                     # Fusion: combine rule confidence with AI confidence
-                    if res.action_class == threat.threat_type:
+                    if res.action_class.upper() == threat.threat_type.upper():
                         max_ai_conf = max(max_ai_conf, res.confidence)
                         behavior_boost = max(behavior_boost, getattr(res, "behavior_score", 0.0))
             

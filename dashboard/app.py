@@ -24,7 +24,7 @@ from utils.auth_manager import AuthManager
 from database.db_manager import DatabaseManager
 from database.incident_logger import IncidentLogger
 from utils.runtime_isolation import RuntimePath
-from components.ui_components import *
+from dashboard.components.ui_components import *
 
 # ─── Load Custom UI & Theme ──────────────────────────────────────────
 load_theme()
@@ -40,7 +40,11 @@ if not db:
 
 secret_key = config_mgr.get("security", {}).get("secret_key", "dev_secret_key")
 timeout = config_mgr.get("security", {}).get("session_timeout_minutes", 60)
-auth = AuthManager(db, secret_key, timeout)
+auth = AuthManager(
+    db, secret_key, timeout,
+    bootstrap_username=config_mgr.get("security", {}).get("default_admin_user"),
+    bootstrap_password=config_mgr.get("security", {}).get("default_admin_pass"),
+)
 
 # ─── Authentication ──────────────────────────────────────────────────
 if not auth.check_session():
