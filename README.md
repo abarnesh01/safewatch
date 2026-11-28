@@ -2,7 +2,7 @@
 
 SafeWatch is a modular Python prototype for analyzing CCTV/video frames for person detections and rule-based behavioral threat signals. It combines camera capture, YOLO-based person detection, MediaPipe pose estimation, optical-flow analysis, temporal rule detectors, SQLite incident logging, a Streamlit dashboard, and a FastAPI service. The repository contains optional face-recognition/watchlist modules; those are sensitive capabilities and should remain disabled unless deployment has an approved purpose, lawful basis, notice/consent process, access controls, and a documented retention policy.
 
-SafeWatch is research software, not a certified safety product. It must not be used as the sole basis for security, employment, law-enforcement, or other consequential decisions. Alerts require trained human review. No legal compliance or detection-accuracy claim is made here.
+SafeWatch is research software, not a certified safety product. It must not be used as the sole basis for security, employment, law-enforcement, or other consequential decisions. Alerts require trained human review. Detector confidence/rule scores and the heuristic fusion outputs are not validated or calibrated probabilities. No legal compliance or detection-accuracy claim is made here.
 
 ## Problem and research motivation
 
@@ -21,9 +21,9 @@ Configured camera/video source
   -> FastAPI routes and Streamlit dashboard (separate processes)
 ```
 
-The main loop is in `main.py`. Detection uses local per-process models. The implemented PersonDetector tracker and several temporal detector/classifier states are process-level; camera-scoped isolation is incomplete and multi-camera identity/state contamination remains a limitation. `FusionEngine`, risk/heatmap, face matching and cloud sync packages exist, but not all are connected to the live threat decision path. Do not interpret a module's presence as an end-to-end feature.
+The main loop is in `main.py`. Detection uses local per-process models. PersonDetector tracking IDs and PoseEstimator smoothing histories are camera-scoped. The main runtime owns a separate ThreatEngine per camera. Other classifier state and full runtime isolation still need multi-camera integration validation. `FusionEngine`, risk/heatmap, face matching and cloud sync packages exist, but not all are connected to the live threat decision path. Do not interpret a module's presence as an end-to-end feature.
 
-The API and dashboard are separate entry points. The current Docker image starts `main.py`; Compose's published API/dashboard ports do not by themselves start Uvicorn or Streamlit. Start those services explicitly as described below until deployment orchestration is corrected.
+The API and dashboard are separate entry points. Compose declares core, API, and dashboard services separately and does not publish host ports by default. Services communicate on the internal Compose network; use a reviewed trusted reverse proxy for external access.
 
 ## Installation
 
@@ -45,13 +45,15 @@ Edit `config.yaml` for camera sources, detection, pose, threats, alerts, storage
 
 For dashboard authentication, set explicit `DEFAULT_ADMIN_USER` and `DEFAULT_ADMIN_PASS` values in the environment before first startup. No predictable admin account is created when these are absent. For production, `SAFEWATCH_SECRET_KEY` must be a unique secret of at least 32 characters, and an explicit admin username and password of at least 12 characters are required by `ConfigManager`. Rotate secrets through an operationally controlled process; do not copy example placeholders into production.
 
+Biometric matching is disabled by default (`privacy.biometric_enabled: false`). Watchlist API enrollment also requires SAFEWATCH_BIOMETRIC_ENABLED=true and an admin token.
+
 Privacy modes in `config.yaml`:
 
 - `PUBLIC`: blur the full detected person region in alert/snapshot frames.
 - `INTERNAL`: blur people whose identity is unknown or marked Visitor.
-- `SECURITY_ONLY`: no redaction; restrict outputs and access accordingly.
+- `SECURITY_ONLY`: no redaction; core startup fails unless `SAFEWATCH_SECURITY_ONLY_AUTHORIZED=true` is explicitly set after review. This flag is an operator acknowledgment, not an access-control system; keep unredacted outputs on trusted, access-controlled paths.
 
-The detector produces person boxes, not dedicated face boxes. The current redaction therefore blurs the full person region, and it is wired to the alert/snapshot frame path. It does not establish privacy coverage for every API, recording, dashboard, or forensic export path. Test and verify the exact output boundary used in your deployment.
+The detector produces person boxes, not dedicated face boxes. Redaction blurs the full person region on alert/snapshot frames only. Raw recordings and dashboard frame paths have not been comprehensively tested for redaction. API video retrieval is disabled pending authorized, privacy-safe handling. No claim of complete privacy protection is made.
 
 ## Running
 
@@ -70,10 +72,10 @@ streamlit run dashboard/app.py --server.port 8501
 API (separate terminal):
 
 ```bash
-uvicorn api.server:app --host 127.0.0.1 --port 8000
+SAFEWATCH_API_TOKENS='[{"token":"REPLACE_WITH_A_LONG_RANDOM_SECRET","subject":"operator-1","role":"admin"}]' uvicorn api.server:app --host 127.0.0.1 --port 8000
 ```
 
-The API currently has incomplete endpoint security and includes placeholder data in some routes. Bind only to a trusted local network and do not expose it to the public Internet until authentication/authorization, origin restrictions, upload validation, and truthful DB-backed responses are completed. The WebSocket endpoint also needs access control. The dashboard's session login does not automatically protect the API.
+Protected API routes require bearer tokens configured in SAFEWATCH_API_TOKENS (JSON entries with token, subject, and viewer/operator/admin role). Set SAFEWATCH_CORS_ORIGINS to exact allowed origins. WebSocket clients send an initial {"type":"auth","token":"..."} message. API throttling is process-local. Some routes still return placeholder data. Dashboard session authentication is distinct and does not protect the API. Keep services internal or behind a reviewed trusted proxy.
 
 ## API and dashboard
 
@@ -81,10 +83,10 @@ The API is defined in `api/server.py`, with route packages in `api/routes/`. The
 
 ## Tests
 
-Run the dependency-light evaluation tests with:
+Run dependency-light evaluator and API authentication-helper tests with:
 
 ```bash
-python -m unittest tests.test_evaluation -v
+python -m unittest tests.test_api_security tests.test_evaluation -v
 ```
 
 Run all repository tests after installing compatible project dependencies:
@@ -93,7 +95,7 @@ Run all repository tests after installing compatible project dependencies:
 python -m unittest discover -s tests -v
 ```
 
-Some existing detector/capture/alert tests require OpenCV, Loguru, MediaPipe, and other packages. Existing tests are not yet a comprehensive integration suite; the detector suite contains a vacuous assertion and needs stronger positive/negative behavioral scenarios.
+The two-camera tracker, bbox-pixel privacy, SQLite worker, and synthetic threat tests require optional OpenCV/Loguru project dependencies and are skipped when those are unavailable. No complete API CORS/WebSocket integration test has run in this dependency-limited environment.
 
 ## Evaluation methodology
 
@@ -115,18 +117,18 @@ Freeze model weights, config, thresholds and seeds using validation data only. K
 
 ## Data, retention and responsible use
 
-Incident metadata and face-related tables are stored in SQLite. Biometric embeddings and identity-linked events are sensitive personal data; the current implementation does not provide encryption-at-rest or complete, audited lifecycle controls. Retention routines are inconsistent and not all are wired into the running app. Before deployment, define retention per data category, test deletion of both records and associated files, restrict access, audit access/export/deletion, secure backups, and provide a documented subject deletion process.
+Incident metadata and face-related tables are stored in SQLite. Biometric embeddings and identity-linked events are sensitive personal data; the current implementation does not provide encryption-at-rest or complete, audited lifecycle controls. The core's configured database retention pass deletes expired incident, audit, system-log, face-event, and heatmap rows and then removes incident evidence only when its resolved path is inside the snapshots or recordings roots. It does not delete watchlist embeddings or operator-feedback rows, and out-of-root evidence paths are intentionally not unlinked; failures may therefore leave orphaned files. Before deployment, define retention per data category, test deletion of both records and associated files, restrict access, audit access/export/deletion, secure backups, and provide a documented subject deletion process.
 
 Obtain required permissions and provide notice before recording. Assess applicable laws with qualified counsel; this project does not claim compliance with GDPR, CCPA, or any other regime. Avoid face recognition where less intrusive methods suffice. Evaluate demographic and environmental performance, false alarms, camera placement, lighting, occlusion, and adversarial failure. Maintain human review and an incident appeal/correction process.
 
 ## Known limitations
 
-- API authentication/authorization and WebSocket access controls are incomplete; uploads need strict limits and validation.
-- Several API/dashboard routes are placeholders; Compose/Docker do not start all promised services.
-- Person tracking and temporal detector/classifier state are not fully camera-scoped.
+- API bearer authentication, role checks, basic throttling, CORS allowlisting, and WebSocket first-message authentication are implemented; throttling is process-local and some routes remain placeholders.
+- Several API/dashboard routes are placeholders; Compose defines the core, API, and dashboard separately with no host-published ports by default.
+- Person and pose histories and main-loop threat-engine state are camera-scoped; full multi-camera integration has not been run.
 - Fusion, face recognition, analytics, active-learning, and cloud-sync modules are not all connected to runtime decisions.
-- Person-region blur is coarse and only wired for the alert/snapshot path; other raw-frame outputs require separate review.
-- SQLite singleton/write-worker lifecycle, retention, and file-evidence cleanup need further hardening.
+- Person-region blur is coarse and wired for alert/snapshot output; raw recordings/dashboard paths are not proven redacted, and API video retrieval is disabled.
+- SQLite write-worker failure accounting and orderly drain/shutdown were hardened; retention still excludes watchlists and operator-feedback rows and cannot guarantee deletion for media paths outside approved roots.
 - Requirements are not pinned. CPU/GPU portability and realistic camera resilience are not demonstrated here.
 - No performance, accuracy, privacy-coverage, or fairness metrics have been measured for a documented dataset/hardware setup.
 
@@ -138,3 +140,9 @@ Obtain required permissions and provide notice before recording. Assess applicab
 4. Measure latency/FPS/CPU/GPU/memory across CPU and supported GPU setups under one, several, and reconnecting streams.
 5. Audit privacy redaction coverage and leakage on snapshots, video evidence, dashboard/API responses, caches, and backups.
 6. Conduct camera/site-level generalization and subgroup error analyses before any deployment decision.
+
+### Container deployment notes
+
+Compose is CPU-safe by default and has no `ports:` mappings; the API and dashboard are reachable only to peer services on the private Compose network. To expose a service, add an explicit, reviewed host mapping (prefer loopback-only plus an authenticated TLS reverse proxy) in a deployment override. Do not publish the API or dashboard directly to an untrusted network. The API requires its own token configuration; Streamlit dashboard login remains a separate authentication boundary.
+
+NVIDIA acceleration is optional, not required for CPU use. To enable it, install a compatible NVIDIA Container Toolkit/runtime and compatible PyTorch/ONNX Runtime/CUDA packages, then explicitly configure the core service's GPU device reservation using the Compose version supported by the host. Verify GPU visibility and model runtime on that host; this repository has not measured or validated GPU deployment performance.

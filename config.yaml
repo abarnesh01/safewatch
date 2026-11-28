@@ -27,6 +27,9 @@ pose:
 
 threats:
   cooldown_seconds: 30
+  smoothing_frames: 5
+  confirmation_frames: 3
+  global_min_confidence: 0.0
   thresholds:
     fight: 0.75
     fall: 0.8
@@ -49,4 +52,5 @@ database:
 security:
   session_timeout_minutes: 60
 privacy:
-  mode: "PUBLIC" # PUBLIC blurs all detected people; INTERNAL blurs unknown/visitor; SECURITY_ONLY disables redaction
+  mode: "PUBLIC" # PUBLIC blurs all detected people; INTERNAL blurs unknown/visitor, SECURITY_ONLY disables redaction
+  biometric_enabled: false

@@ -1,8 +1,10 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from typing import List
 
-router = APIRouter()
+from api.security import require_role
+
+router = APIRouter(dependencies=[Depends(require_role("viewer"))])
 
 class HeatmapPoint(BaseModel):
     x: int

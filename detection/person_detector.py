@@ -43,8 +43,8 @@ class PersonDetector:
         self._max_tracked = 10
         self._model = None
         self._lock = threading.Lock()
-        self._next_id = 1
-        self._previous_persons: list[Person] = []
+        self._next_id: dict[str, int] = {}
+        self._previous_persons: dict[str, list[Person]] = {}
         self._iou_threshold = 0.3
         self._load_model()
 
@@ -52,7 +52,7 @@ class PersonDetector:
         loaded = self._model is not None
         return (
             f"PersonDetector(model_loaded={loaded}, confidence={self._confidence}, "
-            f"tracking={len(self._previous_persons)} persons)"
+            f"tracking={sum(len(items) for items in self._previous_persons.values())} persons)"
         )
 
     def _load_model(self):
@@ -83,7 +83,7 @@ class PersonDetector:
             return 0.0
         return intersection / union
 
-    def _assign_ids(self, new_detections: list[dict]) -> list[Person]:
+    def _assign_ids(self, new_detections: list[dict], camera_id: str = "default") -> list[Person]:
         """
         Assign consistent IDs to detections using IoU matching with previous frame.
 
@@ -101,7 +101,7 @@ class PersonDetector:
             best_iou = 0.0
             best_prev_id = -1
 
-            for prev in self._previous_persons:
+            for prev in self._previous_persons.get(camera_id, []):
                 if prev.id in used_prev_ids:
                     continue
                 iou = self._calculate_iou(bbox, prev.bbox)
@@ -113,8 +113,8 @@ class PersonDetector:
                 person_id = best_prev_id
                 used_prev_ids.add(best_prev_id)
             else:
-                person_id = self._next_id
-                self._next_id += 1
+                person_id = self._next_id.get(camera_id, 1)
+                self._next_id[camera_id] = person_id + 1
 
             x1, y1, x2, y2 = bbox
             cx = (x1 + x2) // 2
@@ -132,10 +132,10 @@ class PersonDetector:
                 height=h,
             ))
 
-        self._previous_persons = persons
+        self._previous_persons[camera_id] = persons
         return persons
 
-    def detect(self, frame: np.ndarray) -> list[Person]:
+    def detect(self, frame: np.ndarray, camera_id: str = "default") -> list[Person]:
         """
         Detect persons in a frame.
 
@@ -171,7 +171,7 @@ class PersonDetector:
                         })
 
                 raw_detections = raw_detections[:self._max_tracked]
-                persons = self._assign_ids(raw_detections)
+                persons = self._assign_ids(raw_detections, camera_id)
                 return persons
 
             except Exception as e:
@@ -208,9 +208,13 @@ class PersonDetector:
 
         return frame
 
-    def reset_tracking(self):
-        """Reset the person tracking state."""
+    def reset_tracking(self, camera_id: str | None = None):
+        """Reset tracking for one camera or all cameras when omitted."""
         with self._lock:
-            self._previous_persons = []
-            self._next_id = 1
-            logger.debug("Person tracking reset")
+            if camera_id is None:
+                self._previous_persons.clear()
+                self._next_id.clear()
+            else:
+                self._previous_persons.pop(camera_id, None)
+                self._next_id.pop(camera_id, None)
+            logger.debug("Person tracking reset for {}", camera_id or "all cameras")

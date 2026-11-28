@@ -32,6 +32,8 @@ class DatabaseManager:
         # Write Queue for Concurrency Hardening
         from queue import Queue
         self._write_queue = Queue()
+        self._write_errors = 0
+        self._closing = False
         self._write_thread = threading.Thread(target=self._write_worker, daemon=True)
         self._write_thread.start()
         
@@ -43,27 +45,32 @@ class DatabaseManager:
         """Background worker to serialize all database writes."""
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         while True:
+            query, params = self._write_queue.get()
             try:
-                query, params = self._write_queue.get()
-                if query is None: break
-                
-                # Retry logic for locked database
+                if query is None:
+                    conn.close()
+                    return
                 for attempt in range(5):
                     try:
                         conn.execute(query, params)
                         conn.commit()
                         break
                     except sqlite3.OperationalError as e:
-                        if "locked" in str(e).lower():
+                        if "locked" in str(e).lower() and attempt < 4:
                             time.sleep(0.05 * (2 ** attempt))
-                        else:
-                            raise
-                self._write_queue.task_done()
+                            continue
+                        raise
             except Exception as e:
-                logger.error(f"Database write worker error: {e}")
+                self._write_errors += 1
+                logger.error(f"Database write failed (count={self._write_errors}): {e}")
+            finally:
+                self._write_queue.task_done()
+        conn.close()
 
     def execute_async(self, query: str, params: tuple = ()):
         """Queue a write operation to be executed in the background."""
+        if self._closing:
+            raise RuntimeError("Database manager is shutting down")
         self._write_queue.put((query, params))
 
     def fetch_cached(self, query: str, params: tuple = (), ttl: float = None):
@@ -380,27 +387,47 @@ class DatabaseManager:
         return [dict(row) for row in cursor.fetchall()]
 
     def prune_old_data(self, days: int = 30):
-        """Prune incident and audit records older than N days."""
+        """Prune expired records and incident evidence files in one coordinated pass."""
+        days = max(1, int(days))
         logger.info(f"Database Pruning: Removing records older than {days} days...")
-        
-        queries = [
-            "DELETE FROM incidents WHERE timestamp < date('now', '-' || ? || ' days')",
-            "DELETE FROM audit_logs WHERE timestamp < date('now', '-' || ? || ' days')",
-            "DELETE FROM system_logs WHERE timestamp < date('now', '-' || ? || ' days')"
-        ]
-        
         try:
-            for q in queries:
-                self.execute_async(q, (str(days),))
-            logger.info("Database pruning tasks queued.")
+            conn = self._get_connection()
+            conn.execute("BEGIN IMMEDIATE")
+            expired = conn.execute(
+                "SELECT snapshot_path, video_evidence_path FROM incidents "
+                "WHERE timestamp < datetime('now', ?)", (f"-{days} days",)
+            ).fetchall()
+            conn.execute("DELETE FROM incidents WHERE timestamp < datetime('now', ?)", (f"-{days} days",))
+            conn.execute("DELETE FROM audit_logs WHERE timestamp < datetime('now', ?)", (f"-{days} days",))
+            conn.execute("DELETE FROM system_logs WHERE timestamp < datetime('now', ?)", (f"-{days} days",))
+            conn.execute("DELETE FROM face_events WHERE timestamp < datetime('now', ?)", (f"-{days} days",))
+            conn.execute("DELETE FROM heatmap_data WHERE timestamp < datetime('now', ?)", (f"-{days} days",))
+            conn.commit()
+            allowed_roots = (RuntimePath.SNAPSHOTS.resolve(), RuntimePath.RECORDINGS.resolve())
+            for row in expired:
+                for raw_path in row:
+                    if not raw_path:
+                        continue
+                    path = Path(raw_path).resolve()
+                    if any(path != root and root in path.parents for root in allowed_roots):
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError as exc:
+                            logger.error(f"Expired evidence file could not be deleted: {exc}")
+            logger.info(f"Database pruning completed for {days}-day retention.")
         except Exception as e:
+            if 'conn' in locals():
+                conn.rollback()
             logger.error(f"Database pruning failed: {e}")
 
     def close(self):
-        # Stop write worker
+        if self._closing:
+            return
+        self._closing = True
+        self._write_queue.join()
         self._write_queue.put((None, None))
         if self._write_thread.is_alive():
-            self._write_thread.join(timeout=2.0)
+            self._write_thread.join()
             
         if hasattr(self._local, "connection"):
             self._local.connection.close()

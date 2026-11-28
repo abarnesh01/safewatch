@@ -39,8 +39,5 @@ ENV SAFEWATCH_ENV=production
 # Define volumes for persistent storage
 VOLUME ["/app/logs", "/app/snapshots", "/app/recordings", "/app/runtime_cache"]
 
-# Expose Dashboard Port
-EXPOSE 8501
-
 # Run the dashboard and main pipeline using a startup script or concurrently
 CMD ["python", "main.py"]

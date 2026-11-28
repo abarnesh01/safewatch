@@ -1,19 +1,13 @@
-version: '3.8'
-
 services:
   safewatch-core:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: safewatch_core
+    command: ["python", "main.py"]
     restart: unless-stopped
-    ports:
-      - "8000:8000" # API
-      - "8501:8501" # Dashboard
     environment:
-      - SAFEWATCH_ENV=production
-      - CLOUD_HUB_URL=https://central.safewatch-enterprise.internal
-      - TZ=UTC
+      SAFEWATCH_ENV: production
+      TZ: UTC
     env_file:
       - .env
     volumes:
@@ -22,30 +16,63 @@ services:
       - safewatch_recordings:/app/recordings
       - safewatch_cache:/app/runtime_cache
       - safewatch_models:/app/models
-      - safewatch_retraining:/app/retraining_dataset
-    # GPU Support
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib,sys; sys.exit(0 if b'main.py' in open('/proc/1/cmdline','rb').read() and pathlib.Path('/app/logs/safewatch.db').exists() else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
-  prometheus-sidecar:
-    image: prom/prometheus:latest
-    container_name: safewatch_metrics
+  safewatch-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["uvicorn", "api.server:app", "--host", "0.0.0.0", "--port", "8000"]
     restart: unless-stopped
+    environment:
+      SAFEWATCH_ENV: production
+      TZ: UTC
+    env_file:
+      - .env
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheus_data:/prometheus
-    ports:
-      - "9090:9090"
-    command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-      - '--storage.tsdb.path=/prometheus'
-      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
-      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - safewatch_logs:/app/logs
+      - safewatch_snapshots:/app/snapshots:ro
+      - safewatch_recordings:/app/recordings:ro
+    depends_on:
+      safewatch-core:
+        condition: service_healthy
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/system/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  safewatch-dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["streamlit", "run", "dashboard/app.py", "--server.address=0.0.0.0", "--server.port=8501"]
+    restart: unless-stopped
+    environment:
+      SAFEWATCH_API_URL: http://safewatch-api:8000
+      TZ: UTC
+    env_file:
+      - .env
+    volumes:
+      - safewatch_logs:/app/logs
+    depends_on:
+      safewatch-core:
+        condition: service_healthy
+      safewatch-api:
+        condition: service_healthy
+    expose:
+      - "8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
 volumes:
   safewatch_logs:
@@ -53,5 +80,3 @@ volumes:
   safewatch_recordings:
   safewatch_cache:
   safewatch_models:
-  safewatch_retraining:
-  prometheus_data:

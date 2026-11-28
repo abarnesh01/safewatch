@@ -11,8 +11,9 @@ class WebSocketManager:
         self.active_connections: List[WebSocket] = []
         self._lock = asyncio.Lock()
         
-    async def connect(self, websocket: WebSocket):
-        await websocket.accept()
+    async def connect(self, websocket: WebSocket, accept: bool = True):
+        if accept:
+            await websocket.accept()
         async with self._lock:
             self.active_connections.append(websocket)
         logger.info(f"WebSocket connected. Total clients: {len(self.active_connections)}")

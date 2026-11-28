@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Depends
 from pydantic import BaseModel
 
 router = APIRouter()
+
+from api.security import require_role
 
 class HealthResponse(BaseModel):
     status: str
@@ -12,7 +14,7 @@ async def get_health():
     """Returns the basic health status of the API."""
     return {"status": "ok", "version": "1.0.0"}
 
-@router.get("/metrics")
+@router.get("/metrics", dependencies=[Depends(require_role("viewer"))])
 async def get_metrics(request: Request):
     """Returns Prometheus-compatible plain-text metrics."""
     from monitoring.metrics import MetricsExporter
@@ -42,7 +44,7 @@ async def get_metrics(request: Request):
     metrics_str = exporter.generate_metrics(fps, total_cameras, total_incidents)
     return PlainTextResponse(metrics_str)
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(require_role("viewer"))])
 async def get_system_status():
     """Returns detailed system operational status."""
     # In a real scenario, this would query the DB manager and observability engine

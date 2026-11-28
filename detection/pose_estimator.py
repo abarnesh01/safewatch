@@ -89,7 +89,7 @@ class PoseEstimator:
         
         # Temporal smoothing state
         self._history_len = max(1, int(self._config.get("smoothing_frames", 5)))
-        self._landmark_history: dict[int, deque] = defaultdict(lambda: deque(maxlen=self._history_len))
+        self._landmark_history: dict[tuple[str, int], deque] = defaultdict(lambda: deque(maxlen=self._history_len))
 
         if MP_AVAILABLE:
             if not os.path.isfile(self._model_path):
@@ -109,7 +109,7 @@ class PoseEstimator:
         else:
             logger.warning("PoseEstimator running without MediaPipe")
 
-    def estimate(self, frame: np.ndarray, persons: list[Person]) -> list[PoseResult]:
+    def estimate(self, frame: np.ndarray, persons: list[Person], camera_id: str = "default") -> list[PoseResult]:
         """Estimate poses with smoothing and interpolation."""
         if self._pose is None:
             return []
@@ -153,8 +153,9 @@ class PoseEstimator:
                 })
 
             # 4. Temporal Smoothing
-            self._landmark_history[person.id].append(current_lms)
-            smoothed_lms = self._apply_smoothing(person.id)
+            history_key = (camera_id, person.id)
+            self._landmark_history[history_key].append(current_lms)
+            smoothed_lms = self._apply_smoothing(history_key)
             
             # 5. Missing Joint Interpolation
             final_lms = self._interpolate_landmarks(smoothed_lms)
@@ -173,7 +174,7 @@ class PoseEstimator:
 
         return results
 
-    def _apply_smoothing(self, person_id: int) -> list[dict]:
+    def _apply_smoothing(self, person_id: tuple[str, int]) -> list[dict]:
         """Average landmarks over recent history."""
         history = self._landmark_history[person_id]
         if len(history) < 2: return history[-1]

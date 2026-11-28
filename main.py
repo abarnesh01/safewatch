@@ -6,6 +6,7 @@ Main entry point for the enterprise production build.
 import asyncio
 import signal
 import sys
+import os
 import yaml
 import time
 import psutil
@@ -69,17 +70,21 @@ class SafeWatchApp:
         
         # 4. Initialize Engines
         self._zone_manager = ZoneManager(self._config)
-        self._threat_engine = ThreatEngine(self._config, zone_manager=self._zone_manager)
+        self._threat_engines: dict[str, ThreatEngine] = {}
         
         # Phase 2.5: Intelligence & Analytics
-        self._face_recognizer = FaceRecognitionSystem(use_gpu=(self._device == "cuda"))
+        self._biometric_enabled = self._config.get("privacy", {}).get("biometric_enabled", False) is True
+        self._face_recognizer = FaceRecognitionSystem(use_gpu=(self._device == "cuda")) if self._biometric_enabled else None
         self._watchlist_manager = WatchlistManager(self._db)
         self._face_matcher = FaceMatcher(self._watchlist_manager)
         self._heatmap_gen = HeatmapGenerator(self._db)
         self._risk_analyzer = RiskAnalyzer(self._db)
         self._fusion_engine = FusionEngine()
         privacy_config = self._config.get("privacy", {})
-        self._privacy_manager = PrivacyManager(privacy_config.get("mode", "PUBLIC"))
+        privacy_mode = str(privacy_config.get("mode", "PUBLIC")).upper()
+        if privacy_mode == "SECURITY_ONLY" and os.getenv("SAFEWATCH_SECURITY_ONLY_AUTHORIZED", "").lower() != "true":
+            raise RuntimeError("SECURITY_ONLY requires SAFEWATCH_SECURITY_ONLY_AUTHORIZED=true after explicit review")
+        self._privacy_manager = PrivacyManager(privacy_mode)
         self._face_frame_counts: dict[str, int] = {}
         
         # 5. Initialize Alerting
@@ -191,11 +196,11 @@ class SafeWatchApp:
                     frame = frame_packet["frame"]
                     
                     p_start = time.time()
-                    persons = self._person_detector.detect(frame)
+                    persons = self._person_detector.detect(frame, camera_id=cam_id)
                     self._obs.record_breakdown("PersonDetection", (time.time() - p_start) * 1000)
                     
                     ps_start = time.time()
-                    pose_results = self._pose_estimator.estimate(frame, persons)
+                    pose_results = self._pose_estimator.estimate(frame, persons, camera_id=cam_id)
                     poses = {pose.person_id: pose for pose in pose_results}
                     self._obs.record_breakdown("PoseEstimation", (time.time() - ps_start) * 1000)
                     
@@ -240,7 +245,7 @@ class SafeWatchApp:
                     # periodically and must not control sampling cadence.
                     camera_frame = self._face_frame_counts.get(cam_id, 0) + 1
                     self._face_frame_counts[cam_id] = camera_frame
-                    if camera_frame % 15 == 0:
+                    if self._biometric_enabled and self._face_recognizer is not None and camera_frame % 15 == 0:
                         for p in persons:
                             p.identity = {"person_name": "Unknown", "category": "UNKNOWN", "confidence": 0.0, "status": "UNKNOWN"}
                             if p.bbox is not None:
@@ -265,7 +270,9 @@ class SafeWatchApp:
                                             except Exception as e:
                                                 logger.debug(f"Face event log failed: {e}")
                             
-                    report = self._threat_engine.analyze({
+                    if cam_id not in self._threat_engines:
+                        self._threat_engines[cam_id] = ThreatEngine(self._config, zone_manager=self._zone_manager)
+                    report = self._threat_engines[cam_id].analyze({
                         "frame": frame,
                         "camera_id": cam_id,
                         "timestamp": ts,
@@ -311,18 +318,11 @@ class SafeWatchApp:
 
     def _start_cleanup_service(self) -> None:
         """Background service to clean up stale runtime artifacts."""
+        self._cleanup_stop = threading.Event()
         def cleanup_loop():
-            while self._running:
+            while self._running and not self._cleanup_stop.is_set():
                 logger.info("Running scheduled runtime cleanup...")
                 try:
-                    # Clean snapshots older than 7 days
-                    retention_days = self._config["system"].get("snapshot_retention_days", 7)
-                    threshold = time.time() - (retention_days * 86400)
-                    
-                    for p in RuntimePath.SNAPSHOTS.glob("*.jpg"):
-                        if p.stat().st_mtime < threshold:
-                            p.unlink()
-                            
                     # Clean telemetry/runtime cache
                     for p in RuntimePath.CACHE.glob("*"):
                         if p.is_file() and p.stat().st_mtime < (time.time() - 3600): # 1 hour
@@ -335,15 +335,23 @@ class SafeWatchApp:
                 except Exception as e:
                     logger.error(f"Cleanup service error: {e}")
                 
-                time.sleep(3600) # Run every hour
+                self._cleanup_stop.wait(3600) # Run every hour; interruptible on shutdown
 
-        threading.Thread(target=cleanup_loop, name="CleanupService", daemon=True).start()
+        self._cleanup_thread = threading.Thread(target=cleanup_loop, name="CleanupService", daemon=True)
+        self._cleanup_thread.start()
 
     def shutdown(self) -> None:
         logger.info("Shutting down SafeWatch...")
         self._incident_logger.add_audit_log("SYSTEM", "ENGINE_SHUTDOWN", "PROCESS", "SafeWatch surveillance engine shutdown")
         self._running = False
+        self._cleanup_stop.set()
+        cleanup_thread = getattr(self, "_cleanup_thread", None)
+        if cleanup_thread and cleanup_thread.is_alive():
+            cleanup_thread.join()
         self._stream_manager.stop_all()
+        for engine in self._threat_engines.values():
+            engine.shutdown()
+        self._pose_estimator.close()
         self._db.close()
         logger.info("SafeWatch shutdown complete")
 

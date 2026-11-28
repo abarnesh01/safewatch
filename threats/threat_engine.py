@@ -77,12 +77,14 @@ class ThreatEngine:
 
         # Per-threat cooldown tracking
         self._cooldowns: dict[str, float] = defaultdict(float)
-        self._cooldown_seconds = config.get("telegram", {}).get("alert_cooldown_seconds", 30)
+        self._cooldown_seconds = max(0.0, float(config.get("threats", {}).get(
+            "cooldown_seconds", config.get("telegram", {}).get("alert_cooldown_seconds", 30)
+        )))
 
         # Temporal smoothing state
         threat_cfg = config.get("threats", {})
-        self._smoothing_frames = threat_cfg.get("smoothing_frames", 5)
-        self._confirmation_frames = threat_cfg.get("confirmation_frames", 3)
+        self._smoothing_frames = max(1, int(threat_cfg.get("smoothing_frames", 5)))
+        self._confirmation_frames = max(1, int(threat_cfg.get("confirmation_frames", 3)))
         self._threat_history: dict[str, deque] = defaultdict(lambda: deque(maxlen=self._smoothing_frames))
 
         # Profiling & Observability
@@ -351,15 +353,21 @@ class ThreatEngine:
         current_types = {t.threat_type for t in threats}
 
         with self._lock:
-            # Update history for each threat type
-            for threat in threats:
-                key = f"{camera_id}:{threat.threat_type}"
-                self._threat_history[key].append(threat.confidence)
-
-            # Check all tracked threats
+            # Append one observation per type per frame, including explicit misses.
             active_keys = [k for k in self._threat_history if k.startswith(f"{camera_id}:")]
             for key in active_keys:
-                threat_type = key.split(":")[1]
+                self._threat_history[key].append(0.0)
+            for threat_type in current_types:
+                key = f"{camera_id}:{threat_type}"
+                if key not in active_keys:
+                    active_keys.append(key)
+                self._threat_history[key][-1] = max(
+                    (t.confidence for t in threats if t.threat_type == threat_type), default=0.0
+                )
+
+            # Check all tracked threats after exactly one frame has been recorded.
+            for key in active_keys:
+                threat_type = key.rsplit(":", 1)[1]
                 history = self._threat_history[key]
                 
                 if len(history) < self._confirmation_frames:
@@ -368,9 +376,6 @@ class ThreatEngine:
                 # Multi-frame confirmation: must have enough recent detections
                 recent_detections = sum(1 for conf in list(history)[-self._confirmation_frames:] if conf > 0)
                 if recent_detections < self._confirmation_frames:
-                    # Decay if not detected in latest frame
-                    if threat_type not in current_types:
-                        history.append(0.0)
                     continue
 
                 # Rolling confidence average

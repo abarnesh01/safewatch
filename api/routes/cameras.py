@@ -1,8 +1,10 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 from typing import List
 from pydantic import BaseModel
 
-router = APIRouter()
+from api.security import require_role
+
+router = APIRouter(dependencies=[Depends(require_role("viewer"))])
 
 class CameraStatus(BaseModel):
     id: str
